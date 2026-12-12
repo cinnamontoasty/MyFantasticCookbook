@@ -854,3 +854,71 @@
     font-size: 0.9rem;
     padding: 9px 12px;
   }
+  /* ---------- Groups and title list (plan tabs) ---------- */
+  .hidden { display: none !important; }
+
+  .group-heading {
+    font-size: 0.85rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--tomato-deep);
+    margin: 26px 0 8px;
+  }
+  .content > .group-heading:first-child,
+  .uncategorized-banner + .group-heading { margin-top: 4px; }
+
+  .subgroup-heading {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--herb-deep);
+    margin: 14px 0 4px;
+  }
+
+  .title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    gap: 12px;
+    padding: 13px 4px;
+    background: none;
+    border: none;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    font-family: 'Fraunces', serif;
+    font-size: 1.05rem;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .title-row:active { background: var(--paper-deep); }
+  .title-row-chev { color: var(--ink-soft); font-size: 1.2rem; flex-shrink: 0; }
+
+  /* ---------- Labels editor ---------- */
+  .label-editor .form-group { margin-bottom: 12px; }
+  .assign-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 16px 16px 4px;
+    margin-bottom: 14px;
+  }
+  .assign-title {
+    font-family: 'Fraunces', serif;
+    font-weight: 600;
+    font-size: 1.1rem;
+    margin-bottom: 12px;
+  }
+  .delete-recipe-btn {
+    display: block;
+    width: 100%;
+    margin: 8px 0 24px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: none;
+    color: var(--tomato-deep);
+    font-weight: 600;
+    font-size: 0.92rem;
+    cursor: pointer;
+  }

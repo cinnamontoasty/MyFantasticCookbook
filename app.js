@@ -44,10 +44,123 @@ function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
 
-// ---------- Categories ----------
-const CATEGORIES = ["Fish", "Meat", "Poultry", "Pasta", "Salads", "Sides", "Snacks", "Drinks", "Desserts", "Other"];
+// ---------- Labels ----------
+// Each recipe carries three labels:
+//   plan    -> which tab it lives in (Everyday, or the LOWEST South Beach
+//              phase it fits; later phases include earlier ones)
+//   type    -> which group inside the tab (Breakfast, Complete meal, ...)
+//   protein -> sub-group, complete meals only
+// Older recipes only have the single `category` field. For those, labels
+// are worked out on the fly by effectiveLabels() and only written back to
+// the database when someone changes one. Nothing is migrated in bulk.
+const PLANS = ["Everyday", "South Beach Phase 1", "South Beach Phase 2", "South Beach Phase 3"];
+const PLAN_TAB_NAMES = {
+  "Everyday": "Everyday",
+  "South Beach Phase 1": "Phase 1",
+  "South Beach Phase 2": "Phase 2",
+  "South Beach Phase 3": "Phase 3"
+};
+const TYPES = ["Breakfast", "Complete meal", "Side", "Snack", "Dessert"];
+const TYPE_HEADINGS = {
+  "Breakfast": "Breakfasts",
+  "Complete meal": "Complete meals",
+  "Side": "Sides",
+  "Snack": "Snacks",
+  "Dessert": "Desserts"
+};
+const PROTEINS = ["Fish & seafood", "Beef & lamb", "Poultry", "Eggs", "Vegetarian"];
 
-let activeCategory = null; // null means "show the first available tab"
+// The old single categories. Still written alongside the new labels so a
+// device running an older copy of the app keeps showing something sensible.
+const LEGACY_CATEGORIES = ["Fish", "Meat", "Poultry", "Pasta", "Salads", "Sides", "Snacks", "Drinks", "Desserts", "Other"];
+
+// Old categories whose meaning is clear. Pasta, Salads, Drinks and Other
+// are left out on purpose: those recipes get labeled by hand.
+const CATEGORY_TO_LABELS = {
+  "Fish": { type: "Complete meal", protein: "Fish & seafood" },
+  "Meat": { type: "Complete meal", protein: "Beef & lamb" },
+  "Poultry": { type: "Complete meal", protein: "Poultry" },
+  "Sides": { type: "Side" },
+  "Snacks": { type: "Snack" },
+  "Desserts": { type: "Dessert" },
+  "Breakfast": { type: "Breakfast" }
+};
+
+function planFromTitle(title) {
+  const m = /\(South Beach Phase ([123])\)/i.exec(title || "");
+  return m ? "South Beach Phase " + m[1] : null;
+}
+
+function effectiveLabels(r) {
+  const fromCat = CATEGORY_TO_LABELS[r.category] || {};
+  const plan = PLANS.includes(r.plan) ? r.plan : (planFromTitle(r.title) || "Everyday");
+  const type = TYPES.includes(r.type) ? r.type : (fromCat.type || null);
+  let protein = null;
+  if (type === "Complete meal") {
+    protein = PROTEINS.includes(r.protein) ? r.protein : (fromCat.protein || null);
+  }
+  return { plan, type, protein };
+}
+
+function needsLabels(r) {
+  const l = effectiveLabels(r);
+  return !l.type || (l.type === "Complete meal" && !l.protein);
+}
+
+function legacyCategoryFor(l) {
+  if (l.type === "Complete meal") {
+    return { "Fish & seafood": "Fish", "Beef & lamb": "Meat", "Poultry": "Poultry" }[l.protein] || "Other";
+  }
+  return { "Side": "Sides", "Snack": "Snacks", "Dessert": "Desserts" }[l.type] || "Other";
+}
+
+// Writes one changed label, plus the other two as they currently show,
+// so the recipe's labels are stored explicitly from then on.
+function applyLabelChange(recipe, field, value) {
+  const l = effectiveLabels(recipe);
+  l[field] = value || null;
+  if (l.type !== "Complete meal") l.protein = null;
+  recipe.plan = l.plan || "Everyday";
+  if (l.type) recipe.type = l.type; else delete recipe.type;
+  if (l.protein) recipe.protein = l.protein; else delete recipe.protein;
+  if (l.type) recipe.category = legacyCategoryFor(l);
+}
+
+// Recipes shown in a tab. South Beach tabs build on each other:
+// Phase 2 shows Phase 1 and 2 recipes; Phase 3 shows all three.
+function recipesForTab(tab) {
+  if (tab === "Everyday") return recipes.filter((r) => effectiveLabels(r).plan === "Everyday");
+  const tabPhase = Number(tab.slice(-1));
+  return recipes.filter((r) => {
+    const plan = effectiveLabels(r).plan;
+    return plan !== "Everyday" && Number(plan.slice(-1)) <= tabPhase;
+  });
+}
+
+const ACTIVE_TAB_KEY = "cookbook_active_tab";
+let activeTab = (() => {
+  try {
+    const saved = localStorage.getItem(ACTIVE_TAB_KEY);
+    return PLANS.includes(saved) ? saved : "Everyday";
+  } catch (e) {
+    return "Everyday";
+  }
+})();
+
+function setActiveTab(tab) {
+  activeTab = tab;
+  try { localStorage.setItem(ACTIVE_TAB_KEY, tab); } catch (e) {}
+}
+
+// One <select> for a label. A placeholder adds a "Choose…" first option.
+function labelSelectHtml(options, selectedValue, idAttr, placeholder) {
+  return `
+    <select id="${idAttr}">
+      ${placeholder ? `<option value="" ${!selectedValue ? "selected" : ""} disabled>${escapeHtml(placeholder)}</option>` : ""}
+      ${options.map((o) => `<option value="${escapeHtml(o)}" ${selectedValue === o ? "selected" : ""}>${escapeHtml(o)}</option>`).join("")}
+    </select>
+  `;
+}
 
 // Turns any sync code into a short, consistent, Firestore-safe document ID.
 // Not cryptographic security -- just a stable, collision-resistant mapping
@@ -301,7 +414,7 @@ function render() {
   else if (currentView.name === "detail") renderDetail(app);
   else if (currentView.name === "cook") renderCook(app);
   else if (currentView.name === "add") renderAddForm(app);
-  else if (currentView.name === "assign-categories") renderAssignCategories(app);
+  else if (currentView.name === "assign-labels") renderAssignLabels(app);
 
   // Always clear any existing modal nodes before deciding whether to draw
   // one fresh. This guarantees DOM state can never drift from app state,
@@ -348,22 +461,17 @@ function renderSyncCodeSetup(appEl) {
 }
 
 // ---------- List View ----------
-function recipeCardHtml(r) {
-  const stepCount = r.steps.length;
+function titleRowHtml(r) {
   return `
-    <div class="recipe-card" data-id="${r.id}">
-      <button class="delete-x" data-delete="${r.id}">✕</button>
-      <div class="title display">${escapeHtml(r.title)}</div>
-      <div class="desc">${escapeHtml(r.description || "")}</div>
-      <div class="meta-row">
-        <span class="meta">${r.baseServings} servings · ${stepCount} step${stepCount !== 1 ? "s" : ""}</span>
-        <button class="recat-pill" data-recat="${r.id}">${escapeHtml(r.category || "Other")} ▾</button>
-      </div>
-      <div class="recat-inline hidden" data-recat-inline="${r.id}">
-        ${categorySelectHtml(r.category || "", "recat-select-" + r.id)}
-      </div>
-    </div>
+    <button class="title-row" data-id="${r.id}">
+      <span class="title-row-text">${escapeHtml(r.title)}</span>
+      <span class="title-row-chev">›</span>
+    </button>
   `;
+}
+
+function sortedByTitle(list) {
+  return list.slice().sort((a, b) => a.title.localeCompare(b.title));
 }
 
 function renderList(appEl) {
@@ -376,110 +484,76 @@ function renderList(appEl) {
       </div>
     </div>
   `;
-  if (recipes.length === 0) {
-    html += `
-      <div class="content">
-        <div class="empty-state">
-          <div class="display">No recipes yet</div>
-          <div>Tap + to add one, or import one Claude gave you.</div>
-        </div>
-      </div>
-    `;
-    html += `</div><button class="fab" id="fabAdd">+</button>`;
-    appEl.innerHTML = html;
-    document.getElementById("fabAdd").addEventListener("click", openAddMenu);
-    document.getElementById("settingsBtn").addEventListener("click", () => {
-      showSettingsModal = true;
-      render();
-    });
-    return;
-  }
 
-  const uncategorized = recipes.filter((r) => !r.category);
-  const populatedCats = CATEGORIES.filter((cat) => recipes.some((r) => r.category === cat));
-  const tabs = uncategorized.length > 0 ? [...populatedCats, "Uncategorized"] : populatedCats;
-
-  // Keep the active tab valid even if its last recipe got deleted/recategorized.
-  if (!activeCategory || !tabs.includes(activeCategory)) {
-    activeCategory = tabs[0] || null;
-  }
+  if (!PLANS.includes(activeTab)) setActiveTab("Everyday");
 
   html += `
     <div class="tab-bar">
-      ${tabs.map((cat) => `
-        <button class="tab-btn ${cat === activeCategory ? "active" : ""}" data-tab="${escapeHtml(cat)}">
-          ${escapeHtml(cat)}
+      ${PLANS.map((plan) => `
+        <button class="tab-btn ${plan === activeTab ? "active" : ""}" data-tab="${escapeHtml(plan)}">
+          ${escapeHtml(PLAN_TAB_NAMES[plan])}
         </button>
       `).join("")}
     </div>
     <div class="content">
   `;
 
-  const inActiveTab = activeCategory === "Uncategorized"
-    ? uncategorized
-    : recipes.filter((r) => r.category === activeCategory);
+  const inTab = recipesForTab(activeTab);
+  const unlabeled = inTab.filter(needsLabels);
+  const labeled = inTab.filter((r) => !needsLabels(r));
 
-  if (activeCategory === "Uncategorized" && uncategorized.length > 0) {
+  if (inTab.length === 0) {
     html += `
-      <div class="uncategorized-banner">
-        <strong>${uncategorized.length} recipe${uncategorized.length !== 1 ? "s" : ""}</strong> need a category.
-        <button class="small-btn" id="assignCategoriesBtn">Assign now</button>
+      <div class="empty-state">
+        <div class="display">No recipes here yet</div>
+        <div>Tap + to add one, or import one Claude gave you.</div>
       </div>
     `;
   }
 
-  const sorted = inActiveTab.slice().sort((a, b) => a.title.localeCompare(b.title));
-  html += sorted.map((r) => recipeCardHtml(r)).join("");
+  if (unlabeled.length > 0) {
+    html += `
+      <div class="uncategorized-banner">
+        <span><strong>${unlabeled.length} recipe${unlabeled.length !== 1 ? "s" : ""}</strong> here need${unlabeled.length === 1 ? "s" : ""} labels.</span>
+        <button class="small-btn" id="assignLabelsBtn">Assign now</button>
+      </div>
+      <div class="group-heading">Needs labels</div>
+      ${sortedByTitle(unlabeled).map(titleRowHtml).join("")}
+    `;
+  }
+
+  TYPES.forEach((type) => {
+    const ofType = labeled.filter((r) => effectiveLabels(r).type === type);
+    if (ofType.length === 0) return;
+    html += `<div class="group-heading">${escapeHtml(TYPE_HEADINGS[type])}</div>`;
+    if (type === "Complete meal") {
+      PROTEINS.forEach((protein) => {
+        const ofProtein = ofType.filter((r) => effectiveLabels(r).protein === protein);
+        if (ofProtein.length === 0) return;
+        html += `<div class="subgroup-heading">${escapeHtml(protein)}</div>`;
+        html += sortedByTitle(ofProtein).map(titleRowHtml).join("");
+      });
+    } else {
+      html += sortedByTitle(ofType).map(titleRowHtml).join("");
+    }
+  });
 
   html += `</div><button class="fab" id="fabAdd">+</button>`;
   appEl.innerHTML = html;
 
   appEl.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      activeCategory = btn.dataset.tab;
+      setActiveTab(btn.dataset.tab);
       render();
     });
   });
-  appEl.querySelectorAll(".recipe-card").forEach((card) => {
-    card.addEventListener("click", (e) => {
-      if (e.target.closest(".delete-x") || e.target.closest(".recat-pill") || e.target.closest(".recat-inline")) return;
-      openDetail(card.dataset.id);
-    });
+  appEl.querySelectorAll(".title-row").forEach((row) => {
+    row.addEventListener("click", () => openDetail(row.dataset.id));
   });
-  appEl.querySelectorAll("[data-delete]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.delete;
-      if (confirm("Delete this recipe?")) {
-        recipes = recipes.filter((r) => r.id !== id);
-        persistRecipes();
-      }
-    });
-  });
-  appEl.querySelectorAll("[data-recat]").forEach((pill) => {
-    pill.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const id = pill.dataset.recat;
-      const inline = appEl.querySelector(`[data-recat-inline="${id}"]`);
-      if (inline) inline.classList.toggle("hidden");
-    });
-  });
-  appEl.querySelectorAll("[data-recat-inline]").forEach((inlineBlock) => {
-    inlineBlock.addEventListener("click", (e) => e.stopPropagation());
-    const id = inlineBlock.dataset.recatInline;
-    const select = document.getElementById("recat-select-" + id);
-    if (select) {
-      select.addEventListener("change", async (e) => {
-        const recipe = recipes.find((r) => r.id === id);
-        if (recipe) recipe.category = e.target.value;
-        await persistRecipes();
-      });
-    }
-  });
-  const assignBtn = document.getElementById("assignCategoriesBtn");
+  const assignBtn = document.getElementById("assignLabelsBtn");
   if (assignBtn) {
     assignBtn.addEventListener("click", () => {
-      currentView = { name: "assign-categories" };
+      currentView = { name: "assign-labels" };
       render();
     });
   }
@@ -537,21 +611,59 @@ function openDetail(id) {
   render();
 }
 
-// ---------- Assign Categories (for pre-existing recipes) ----------
-function renderAssignCategories(appEl) {
-  const uncategorized = recipes.filter((r) => !r.category);
+// ---------- Labels editor (shared by the assign screen and the detail view) ----------
+// Plan and type selects, plus protein when the type is "Complete meal".
+// `prefix` keeps element IDs unique when several editors are on one screen.
+function labelEditorHtml(r, prefix) {
+  const l = effectiveLabels(r);
+  return `
+    <div class="label-editor">
+      <div class="form-group">
+        <label>Plan</label>
+        ${labelSelectHtml(PLANS, l.plan, prefix + "-plan")}
+      </div>
+      <div class="form-group">
+        <label>Type</label>
+        ${labelSelectHtml(TYPES, l.type, prefix + "-type", "Choose a type…")}
+      </div>
+      ${l.type === "Complete meal" ? `
+        <div class="form-group">
+          <label>Protein</label>
+          ${labelSelectHtml(PROTEINS, l.protein, prefix + "-protein", "Choose a protein…")}
+        </div>
+      ` : ""}
+    </div>
+  `;
+}
+
+function wireLabelEditor(r, prefix) {
+  ["plan", "type", "protein"].forEach((field) => {
+    const sel = document.getElementById(prefix + "-" + field);
+    if (!sel) return;
+    sel.addEventListener("change", async (e) => {
+      const recipe = recipes.find((rec) => rec.id === r.id);
+      if (!recipe) return;
+      applyLabelChange(recipe, field, e.target.value);
+      await persistRecipes();
+    });
+  });
+}
+
+// ---------- Assign Labels (for recipes whose labels aren't clear) ----------
+function renderAssignLabels(appEl) {
+  const unlabeled = sortedByTitle(recipes.filter(needsLabels));
   appEl.innerHTML = `
     <div class="topbar">
       <button class="back-btn" id="backFromAssign">‹ Cookbook</button>
     </div>
     <div class="content">
-      <h2 class="display" style="margin-top:4px;">Assign categories</h2>
-      <p class="hint" style="margin-bottom:20px;">Pick a category for each recipe below. Changes save as you go.</p>
-      ${uncategorized.length === 0 ? `<p class="hint">All recipes are categorized.</p>` : ""}
-      ${uncategorized.map((r) => `
-        <div class="settings-row" style="align-items:flex-start;">
-          <span class="label" style="max-width:55%;">${escapeHtml(r.title)}</span>
-          ${categorySelectHtml("", "assign-" + r.id)}
+      <h2 class="display" style="margin-top:4px;">Assign labels</h2>
+      <p class="hint" style="margin-bottom:20px;">Choose the labels for each recipe below. Changes save as you go. A recipe leaves this list once its labels are complete.</p>
+      ${unlabeled.length === 0 ? `<p class="hint">All recipes have labels.</p>` : ""}
+      ${unlabeled.map((r) => `
+        <div class="assign-card">
+          <div class="assign-title">${escapeHtml(r.title)}</div>
+          ${labelEditorHtml(r, "assign-" + r.id)}
         </div>
       `).join("")}
     </div>
@@ -560,17 +672,7 @@ function renderAssignCategories(appEl) {
     currentView = { name: "list" };
     render();
   });
-  uncategorized.forEach((r) => {
-    const sel = document.getElementById("assign-" + r.id);
-    if (sel) {
-      sel.addEventListener("change", async (e) => {
-        const recipe = recipes.find((rec) => rec.id === r.id);
-        if (recipe) recipe.category = e.target.value;
-        await persistRecipes();
-        render();
-      });
-    }
-  });
+  unlabeled.forEach((r) => wireLabelEditor(r, "assign-" + r.id));
 }
 
 // ---------- Detail View ----------
@@ -635,9 +737,22 @@ function renderDetail(appEl) {
     html += `<div class="notes-block"><div class="section-label">Notes</div>${escapeHtml(recipe.notes)}</div>`;
   }
 
+  html += `
+    <div class="section-label">Labels</div>
+    ${labelEditorHtml(recipe, "detail")}
+    <button class="delete-recipe-btn" id="deleteRecipeBtn">Delete this recipe</button>
+  `;
+
   html += `<button class="start-cooking-btn" id="startCookBtn">Start Cooking Mode →</button></div>`;
   appEl.innerHTML = html;
 
+  wireLabelEditor(recipe, "detail");
+  document.getElementById("deleteRecipeBtn").addEventListener("click", () => {
+    if (!confirm("Delete this recipe?")) return;
+    recipes = recipes.filter((r) => r.id !== recipe.id);
+    currentView = { name: "list" };
+    persistRecipes();
+  });
   document.getElementById("backBtn").addEventListener("click", () => { currentView = { name: "list" }; render(); });
   document.getElementById("servUp").addEventListener("click", () => { currentView.servings = Math.min(99, currentView.servings + 1); render(); });
   document.getElementById("servDown").addEventListener("click", () => { currentView.servings = Math.max(1, currentView.servings - 1); render(); });
@@ -1002,19 +1117,11 @@ function handleVoiceIntent(intent, recipe, idx, total, step, goToStep) {
 let draft = null;
 function freshDraft() {
   return {
-    title: "", description: "", baseServings: 4, notes: "", category: "",
+    title: "", description: "", baseServings: 4, notes: "",
+    plan: activeTab, type: "", protein: "",
     ingredients: [{ localId: uid(), amount: "", unit: "", name: "" }],
     steps: [{ localId: uid(), title: "", content: "", hasTimer: false, timerMinutes: "" }]
   };
-}
-
-function categorySelectHtml(selectedValue, idAttr) {
-  return `
-    <select id="${idAttr}">
-      <option value="" ${!selectedValue ? "selected" : ""} disabled>Choose a category…</option>
-      ${CATEGORIES.map((c) => `<option value="${escapeHtml(c)}" ${selectedValue === c ? "selected" : ""}>${escapeHtml(c)}</option>`).join("")}
-    </select>
-  `;
 }
 
 function renderAddForm(appEl) {
@@ -1037,8 +1144,16 @@ function renderAddForm(appEl) {
         <textarea id="f-desc" placeholder="A short one-liner about the dish">${escapeHtml(draft.description)}</textarea>
       </div>
       <div class="form-group">
-        <label>Category</label>
-        ${categorySelectHtml(draft.category, "f-category")}
+        <label>Plan</label>
+        ${labelSelectHtml(PLANS, draft.plan, "f-plan")}
+      </div>
+      <div class="form-group">
+        <label>Type</label>
+        ${labelSelectHtml(TYPES, draft.type, "f-type", "Choose a type…")}
+      </div>
+      <div class="form-group" id="f-protein-group" ${draft.type === "Complete meal" ? "" : 'style="display:none;"'}>
+        <label>Protein</label>
+        ${labelSelectHtml(PROTEINS, draft.protein, "f-protein", "Choose a protein…")}
       </div>
       <div class="form-group">
         <label>Base servings</label>
@@ -1070,7 +1185,12 @@ function renderAddForm(appEl) {
   });
   document.getElementById("f-title").addEventListener("input", (e) => (draft.title = e.target.value));
   document.getElementById("f-desc").addEventListener("input", (e) => (draft.description = e.target.value));
-  document.getElementById("f-category").addEventListener("change", (e) => (draft.category = e.target.value));
+  document.getElementById("f-plan").addEventListener("change", (e) => (draft.plan = e.target.value));
+  document.getElementById("f-type").addEventListener("change", (e) => {
+    draft.type = e.target.value;
+    document.getElementById("f-protein-group").style.display = draft.type === "Complete meal" ? "" : "none";
+  });
+  document.getElementById("f-protein").addEventListener("change", (e) => (draft.protein = e.target.value));
   document.getElementById("f-servings").addEventListener("input", (e) => (draft.baseServings = parseInt(e.target.value) || 1));
   document.getElementById("f-notes").addEventListener("input", (e) => (draft.notes = e.target.value));
   document.getElementById("addIngBtn").addEventListener("click", () => {
@@ -1148,7 +1268,8 @@ function renderStepRows() {
 
 async function saveDraft() {
   if (!draft.title.trim()) { alert("Please give the recipe a title."); return; }
-  if (!draft.category) { alert("Please choose a category."); return; }
+  if (!draft.type) { alert("Please choose a type."); return; }
+  if (draft.type === "Complete meal" && !draft.protein) { alert("Please choose a protein."); return; }
   const validIngredients = draft.ingredients.filter((i) => i.name.trim());
   const validSteps = draft.steps.filter((s) => s.content.trim());
   if (validSteps.length === 0) { alert("Please add at least one step."); return; }
@@ -1157,7 +1278,10 @@ async function saveDraft() {
     id: uid(),
     title: draft.title.trim(),
     description: draft.description.trim(),
-    category: draft.category,
+    plan: draft.plan || "Everyday",
+    type: draft.type,
+    ...(draft.type === "Complete meal" ? { protein: draft.protein } : {}),
+    category: legacyCategoryFor({ type: draft.type, protein: draft.type === "Complete meal" ? draft.protein : null }),
     baseServings: draft.baseServings || 4,
     notes: draft.notes.trim(),
     ingredients: validIngredients.map((i) => ({ id: i.localId, amount: i.amount.trim(), unit: i.unit.trim(), name: i.name.trim() })),
@@ -1169,6 +1293,7 @@ async function saveDraft() {
   };
 
   recipes.push(recipe);
+  setActiveTab(recipe.plan);
   await persistRecipes();
   draft = null;
   currentView = { name: "list" };
@@ -1176,7 +1301,6 @@ async function saveDraft() {
 }
 
 // ---------- Import from Claude (JSON paste) Modal ----------
-let importCategory = "";
 
 function renderImportModal() {
   const overlay = document.createElement("div");
@@ -1187,10 +1311,7 @@ function renderImportModal() {
       <h2 class="display">Import a recipe</h2>
       <p class="helper">Ask Claude for a recipe and say "give me the JSON for my cookbook app." Paste what it gives you below.</p>
       <textarea class="json-input" id="importTextarea" placeholder='{"title": "...", "ingredients": [...], "steps": [...]}'>${escapeHtml(importText)}</textarea>
-      <div class="form-group" style="margin-top:14px;">
-        <label>Category</label>
-        ${categorySelectHtml(importCategory, "importCategorySelect")}
-      </div>
+      <p class="helper" style="margin-top:10px;">Labels come from the recipe itself. If any are missing, the recipe shows under "Needs labels" so you can set them.</p>
       ${importError ? `<div class="modal-error">${escapeHtml(importError)}</div>` : ""}
       <div class="modal-actions">
         <button class="modal-cancel" id="importCancel">Cancel</button>
@@ -1201,22 +1322,28 @@ function renderImportModal() {
   document.body.appendChild(overlay);
 
   document.getElementById("importTextarea").addEventListener("input", (e) => (importText = e.target.value));
-  document.getElementById("importCategorySelect").addEventListener("change", (e) => (importCategory = e.target.value));
   document.getElementById("importCancel").addEventListener("click", () => {
-    showImportModal = false; importText = ""; importError = ""; importCategory = "";
+    showImportModal = false; importText = ""; importError = "";
     document.getElementById("importOverlay").remove();
   });
   document.getElementById("importConfirm").addEventListener("click", handleImportConfirm);
 }
 
-function normalizeImportedRecipe(obj, chosenCategory) {
+function normalizeImportedRecipe(obj) {
   if (!obj.title || !Array.isArray(obj.steps) || obj.steps.length === 0) {
     throw new Error("Needs at least a title and one step.");
   }
-  const category = obj.category && CATEGORIES.includes(obj.category) ? obj.category : chosenCategory;
-  if (!category) {
-    throw new Error("Please choose a category before adding this recipe.");
-  }
+  // Labels: the recipe's own plan/type/protein win. Older JSON with only a
+  // category still works, through the same mapping used for old recipes.
+  const labels = effectiveLabels({
+    title: obj.title, category: obj.category, plan: obj.plan, type: obj.type, protein: obj.protein
+  });
+  const labelFields = { plan: labels.plan };
+  if (labels.type) labelFields.type = labels.type;
+  if (labels.protein) labelFields.protein = labels.protein;
+  const category = labels.type
+    ? legacyCategoryFor(labels)
+    : (LEGACY_CATEGORIES.includes(obj.category) ? obj.category : "");
   const ingredients = (obj.ingredients || []).map((ing) => ({
     id: ing.id || uid(),
     amount: ing.amount !== undefined && ing.amount !== null ? String(ing.amount) : "",
@@ -1236,6 +1363,7 @@ function normalizeImportedRecipe(obj, chosenCategory) {
     id: uid(),
     title: String(obj.title),
     description: obj.description || "",
+    ...labelFields,
     category,
     baseServings: obj.base_servings || obj.baseServings || 4,
     notes: obj.notes || "",
@@ -1255,12 +1383,12 @@ async function handleImportConfirm() {
     return;
   }
   try {
-    const recipe = normalizeImportedRecipe(parsed, importCategory);
+    const recipe = normalizeImportedRecipe(parsed);
     recipes.push(recipe);
+    setActiveTab(recipe.plan);
     showImportModal = false;
     importText = "";
     importError = "";
-    importCategory = "";
     currentView = { name: "list" };
     await persistRecipes();
   } catch (e) {
@@ -1304,6 +1432,12 @@ function renderSettingsModal() {
         <span class="value">${recipes.length}</span>
       </div>
       <div class="settings-row">
+        <span class="label">Copy all recipes</span>
+        <button class="small-btn" id="copyAllRecipesBtn">Copy</button>
+      </div>
+      <p class="hint" id="copyAllStatus">Copies every recipe as text, to paste to Claude or keep as a backup.</p>
+      <textarea class="json-input hidden" id="copyAllFallback" readonly></textarea>
+      <div class="settings-row">
         <span class="label">Add a recipe from Claude</span>
         <button class="small-btn" id="openImportFromSettings">Import</button>
       </div>
@@ -1329,6 +1463,7 @@ function renderSettingsModal() {
     showSettingsModal = false;
     document.getElementById("settingsOverlay").remove();
   });
+  document.getElementById("copyAllRecipesBtn").addEventListener("click", copyAllRecipes);
   document.getElementById("openImportFromSettings").addEventListener("click", () => {
     showSettingsModal = false;
     document.getElementById("settingsOverlay").remove();
@@ -1349,6 +1484,28 @@ function renderSettingsModal() {
       currentView = { name: "list" };
       render();
     });
+  }
+}
+
+// Copies the whole cookbook as JSON. Exactly what's stored, nothing added
+// or left out, so it also works as a backup. If the browser refuses the
+// clipboard, the text is shown selected so it can be copied by hand.
+async function copyAllRecipes() {
+  const text = JSON.stringify(recipes);
+  const status = document.getElementById("copyAllStatus");
+  const fallback = document.getElementById("copyAllFallback");
+  const count = `${recipes.length} recipe${recipes.length !== 1 ? "s" : ""}`;
+  try {
+    await navigator.clipboard.writeText(text);
+    if (status) status.textContent = `Copied ${count}. Paste them into your chat with Claude.`;
+  } catch (e) {
+    if (fallback) {
+      fallback.value = text;
+      fallback.classList.remove("hidden");
+      fallback.focus();
+      fallback.select();
+    }
+    if (status) status.textContent = `Couldn't copy automatically. ${count} are in the box below: select all of it and copy.`;
   }
 }
 
