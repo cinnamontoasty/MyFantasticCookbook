@@ -1400,7 +1400,17 @@ async function handleImportConfirm() {
     }
   }
   try {
-    recipes.push(...imported);
+    // A recipe whose title matches one already in the cookbook replaces it
+    // (same place in the list); any other recipe is added as new.
+    const titleKey = (t) => String(t || "").trim().toLowerCase();
+    for (const rec of imported) {
+      const at = recipes.findIndex((r) => titleKey(r.title) === titleKey(rec.title));
+      if (at >= 0) {
+        recipes[at] = rec;
+      } else {
+        recipes.push(rec);
+      }
+    }
     setActiveTab(imported[0].plan);
     showImportModal = false;
     importText = "";
