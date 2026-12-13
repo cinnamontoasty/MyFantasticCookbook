@@ -126,15 +126,11 @@ function applyLabelChange(recipe, field, value) {
   if (l.type) recipe.category = legacyCategoryFor(l);
 }
 
-// Recipes shown in a tab. South Beach tabs build on each other:
-// Phase 2 shows Phase 1 and 2 recipes; Phase 3 shows all three.
+// Recipes shown in a tab: only those whose plan is that tab. Each phase
+// is kept separate (earlier phases' recipes are still allowed later on,
+// but they stay in their own tab).
 function recipesForTab(tab) {
-  if (tab === "Everyday") return recipes.filter((r) => effectiveLabels(r).plan === "Everyday");
-  const tabPhase = Number(tab.slice(-1));
-  return recipes.filter((r) => {
-    const plan = effectiveLabels(r).plan;
-    return plan !== "Everyday" && Number(plan.slice(-1)) <= tabPhase;
-  });
+  return recipes.filter((r) => effectiveLabels(r).plan === tab);
 }
 
 const ACTIVE_TAB_KEY = "cookbook_active_tab";
@@ -1309,7 +1305,7 @@ function renderImportModal() {
   overlay.innerHTML = `
     <div class="modal-sheet">
       <h2 class="display">Import a recipe</h2>
-      <p class="helper">Ask Claude for a recipe and say "give me the JSON for my cookbook app." Paste what it gives you below.</p>
+      <p class="helper">Ask Claude for a recipe and say "give me the JSON for my cookbook app." Paste what it gives you below. One recipe or a list of several both work.</p>
       <textarea class="json-input" id="importTextarea" placeholder='{"title": "...", "ingredients": [...], "steps": [...]}'>${escapeHtml(importText)}</textarea>
       <p class="helper" style="margin-top:10px;">Labels come from the recipe itself. If any are missing, the recipe shows under "Needs labels" so you can set them.</p>
       ${importError ? `<div class="modal-error">${escapeHtml(importError)}</div>` : ""}
@@ -1378,14 +1374,34 @@ async function handleImportConfirm() {
   try {
     parsed = JSON.parse(importText);
   } catch (e) {
-    importError = "That doesn't look like valid JSON. Make sure you copied the whole thing, including the { } at each end.";
+    importError = "That doesn't look like valid JSON. Make sure you copied the whole thing, including the brackets at each end.";
     render();
     return;
   }
+  // A list of recipes is imported all together or not at all: if any one
+  // of them can't be read, nothing is added and the error names it.
+  const list = Array.isArray(parsed) ? parsed : [parsed];
+  if (list.length === 0) {
+    importError = "That list is empty.";
+    render();
+    return;
+  }
+  const imported = [];
+  for (let i = 0; i < list.length; i++) {
+    try {
+      imported.push(normalizeImportedRecipe(list[i] || {}));
+    } catch (e) {
+      const which = list.length > 1
+        ? `Recipe ${i + 1} of ${list.length}${list[i] && list[i].title ? ` ("${list[i].title}")` : ""}: `
+        : "";
+      importError = which + (e.message || "Couldn't read that recipe format.") + (list.length > 1 ? " Nothing was added." : "");
+      render();
+      return;
+    }
+  }
   try {
-    const recipe = normalizeImportedRecipe(parsed);
-    recipes.push(recipe);
-    setActiveTab(recipe.plan);
+    recipes.push(...imported);
+    setActiveTab(imported[0].plan);
     showImportModal = false;
     importText = "";
     importError = "";
