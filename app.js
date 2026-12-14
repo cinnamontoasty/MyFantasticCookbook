@@ -1403,10 +1403,15 @@ async function handleImportConfirm() {
     // A recipe whose title matches one already in the cookbook replaces it
     // (same place in the list); any other recipe is added as new.
     const titleKey = (t) => String(t || "").trim().toLowerCase();
+    // Any extra copies with the same title are removed, so duplicates clear up.
     for (const rec of imported) {
-      const at = recipes.findIndex((r) => titleKey(r.title) === titleKey(rec.title));
+      const key = titleKey(rec.title);
+      const at = recipes.findIndex((r) => titleKey(r.title) === key);
       if (at >= 0) {
         recipes[at] = rec;
+        for (let j = recipes.length - 1; j > at; j--) {
+          if (titleKey(recipes[j].title) === key) recipes.splice(j, 1);
+        }
       } else {
         recipes.push(rec);
       }
