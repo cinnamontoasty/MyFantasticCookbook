@@ -148,6 +148,24 @@ function setActiveTab(tab) {
   try { localStorage.setItem(ACTIVE_TAB_KEY, tab); } catch (e) {}
 }
 
+// Collapsible headings: which groups are folded, remembered on this device.
+// Everything starts open; tapping a heading folds or unfolds it.
+const COLLAPSED_KEY = "cookbook_collapsed_groups";
+let collapsedGroups = (() => {
+  try { return JSON.parse(localStorage.getItem(COLLAPSED_KEY)) || {}; } catch (e) { return {}; }
+})();
+function toggleGroup(key) {
+  if (collapsedGroups[key]) delete collapsedGroups[key]; else collapsedGroups[key] = true;
+  try { localStorage.setItem(COLLAPSED_KEY, JSON.stringify(collapsedGroups)); } catch (e) {}
+}
+function groupHeadingHtml(cls, key, label, count) {
+  const closed = !!collapsedGroups[key];
+  return `<div class="${cls} collapsible-heading" data-group="${escapeHtml(key)}" role="button" tabindex="0" style="cursor:pointer;user-select:none;display:flex;align-items:center;gap:8px;">` +
+    `<span style="display:inline-block;width:1em;">${closed ? "\u25B8" : "\u25BE"}</span>` +
+    `<span>${escapeHtml(label)}</span>` +
+    `<span style="opacity:0.55;font-weight:normal;">(${count})</span></div>`;
+}
+
 // One <select> for a label. A placeholder adds a "Choose…" first option.
 function labelSelectHtml(options, selectedValue, idAttr, placeholder) {
   return `
@@ -521,12 +539,16 @@ function renderList(appEl) {
   TYPES.forEach((type) => {
     const ofType = labeled.filter((r) => effectiveLabels(r).type === type);
     if (ofType.length === 0) return;
-    html += `<div class="group-heading">${escapeHtml(TYPE_HEADINGS[type])}</div>`;
+    const typeKey = activeTab + "|" + type;
+    html += groupHeadingHtml("group-heading", typeKey, TYPE_HEADINGS[type], ofType.length);
+    if (collapsedGroups[typeKey]) return;
     if (type === "Complete meal") {
       PROTEINS.forEach((protein) => {
         const ofProtein = ofType.filter((r) => effectiveLabels(r).protein === protein);
         if (ofProtein.length === 0) return;
-        html += `<div class="subgroup-heading">${escapeHtml(protein)}</div>`;
+        const protKey = typeKey + "|" + protein;
+        html += groupHeadingHtml("subgroup-heading", protKey, protein, ofProtein.length);
+        if (collapsedGroups[protKey]) return;
         html += sortedByTitle(ofProtein).map(titleRowHtml).join("");
       });
     } else {
@@ -545,6 +567,16 @@ function renderList(appEl) {
   });
   appEl.querySelectorAll(".title-row").forEach((row) => {
     row.addEventListener("click", () => openDetail(row.dataset.id));
+  });
+  appEl.querySelectorAll(".collapsible-heading").forEach((h) => {
+    const flip = () => {
+      const y = window.scrollY;
+      toggleGroup(h.dataset.group);
+      render();
+      window.scrollTo(0, y);
+    };
+    h.addEventListener("click", flip);
+    h.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); } });
   });
   const assignBtn = document.getElementById("assignLabelsBtn");
   if (assignBtn) {
