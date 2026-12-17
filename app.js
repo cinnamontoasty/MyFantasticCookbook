@@ -148,18 +148,18 @@ function setActiveTab(tab) {
   try { localStorage.setItem(ACTIVE_TAB_KEY, tab); } catch (e) {}
 }
 
-// Collapsible headings: which groups are folded, remembered on this device.
-// Everything starts open; tapping a heading folds or unfolds it.
-const COLLAPSED_KEY = "cookbook_collapsed_groups";
-let collapsedGroups = (() => {
-  try { return JSON.parse(localStorage.getItem(COLLAPSED_KEY)) || {}; } catch (e) { return {}; }
+// Collapsible headings: which groups are open, remembered on this device.
+// Everything starts folded; tapping a heading opens or folds it.
+const OPEN_KEY = "cookbook_open_groups";
+let openGroups = (() => {
+  try { return JSON.parse(localStorage.getItem(OPEN_KEY)) || {}; } catch (e) { return {}; }
 })();
 function toggleGroup(key) {
-  if (collapsedGroups[key]) delete collapsedGroups[key]; else collapsedGroups[key] = true;
-  try { localStorage.setItem(COLLAPSED_KEY, JSON.stringify(collapsedGroups)); } catch (e) {}
+  if (openGroups[key]) delete openGroups[key]; else openGroups[key] = true;
+  try { localStorage.setItem(OPEN_KEY, JSON.stringify(openGroups)); } catch (e) {}
 }
 function groupHeadingHtml(cls, key, label, count) {
-  const closed = !!collapsedGroups[key];
+  const closed = !openGroups[key];
   return `<div class="${cls} collapsible-heading" data-group="${escapeHtml(key)}" role="button" tabindex="0" style="cursor:pointer;user-select:none;display:flex;align-items:center;gap:8px;">` +
     `<span style="display:inline-block;width:1em;">${closed ? "\u25B8" : "\u25BE"}</span>` +
     `<span>${escapeHtml(label)}</span>` +
@@ -541,14 +541,14 @@ function renderList(appEl) {
     if (ofType.length === 0) return;
     const typeKey = activeTab + "|" + type;
     html += groupHeadingHtml("group-heading", typeKey, TYPE_HEADINGS[type], ofType.length);
-    if (collapsedGroups[typeKey]) return;
+    if (!openGroups[typeKey]) return;
     if (type === "Complete meal") {
       PROTEINS.forEach((protein) => {
         const ofProtein = ofType.filter((r) => effectiveLabels(r).protein === protein);
         if (ofProtein.length === 0) return;
         const protKey = typeKey + "|" + protein;
         html += groupHeadingHtml("subgroup-heading", protKey, protein, ofProtein.length);
-        if (collapsedGroups[protKey]) return;
+        if (!openGroups[protKey]) return;
         html += sortedByTitle(ofProtein).map(titleRowHtml).join("");
       });
     } else {
@@ -754,7 +754,7 @@ function renderDetail(appEl) {
         <div class="step-num">${i + 1}</div>
         <div>
           <p class="step-title">${escapeHtml(step.title)}</p>
-          <p class="step-content">${escapeHtml(step.content)}</p>
+          <p class="step-content">${stepTextWithIngredients(recipe, step, servings)}</p>
           ${step.timerSeconds ? `<span class="step-timer-tag">⏱ ${fmtTime(step.timerSeconds)}</span>` : ""}
         </div>
       </div>
@@ -901,6 +901,21 @@ function parseVoiceCommand(transcript) {
   if (t.includes("next") || t.includes("continue") || t.includes("forward")) return "next";
   if (t.includes("stop") || t.includes("quiet") || t.includes("cancel")) return "stop";
   return null;
+}
+
+// Show a step's text with ingredient names and amounts in place of {0001} tokens.
+function stepTextWithIngredients(recipe, step, servings) {
+  let html = escapeHtml(step.content || "");
+  (recipe.ingredients || []).forEach((ing) => {
+    const token = "{" + ing.id + "}";
+    if ((step.content || "").includes(token)) {
+      const amt = scaledAmount(ing.amount, recipe.baseServings, servings);
+      const amtStr = amt === "" ? "" : fmtAmount(amt) + (ing.unit ? " " + ing.unit : "");
+      const label = (amtStr ? amtStr + " " : "") + ing.name;
+      html = html.split(escapeHtml(token)).join(`<strong>${escapeHtml(label)}</strong>`);
+    }
+  });
+  return html;
 }
 
 function renderCook(appEl) {
