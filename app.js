@@ -33,6 +33,7 @@ try {
 }
 
 let recipes = [];
+let mealPlans = []; // weekly meal plans, saved in the same synced document
 let currentView = { name: "list" };
 let loaded = false;
 let showImportModal = false;
@@ -311,8 +312,10 @@ async function attachSnapshotListener() {
     (snap) => {
       if (snap.exists()) {
         recipes = snap.data().recipes || [];
+        mealPlans = snap.data().mealPlans || [];
       } else {
         recipes = [];
+        mealPlans = [];
       }
       loaded = true;
       syncState = "synced";
@@ -334,7 +337,8 @@ async function persistRecipes() {
   }
   try {
     const ref = await cookbookDocRef();
-    await setDoc(ref, { recipes });
+    // merge: only the recipes field is replaced, so meal plans stay put.
+    await setDoc(ref, { recipes }, { merge: true });
     syncState = "synced";
   } catch (e) {
     console.error("Save failed", e);
@@ -346,12 +350,18 @@ async function persistRecipes() {
 
 // ---------- Local fallback (only used if Firebase isn't configured yet) ----------
 const LOCAL_KEY = "cookbook_recipes_fallback";
+const LOCAL_PLANS_KEY = "cookbook_meal_plans_fallback";
 function loadLocalFallback() {
   try {
     const raw = localStorage.getItem(LOCAL_KEY);
     recipes = raw ? JSON.parse(raw) : STARTER_RECIPES;
   } catch (e) {
     recipes = STARTER_RECIPES;
+  }
+  try {
+    mealPlans = JSON.parse(localStorage.getItem(LOCAL_PLANS_KEY)) || [];
+  } catch (e) {
+    mealPlans = [];
   }
   loaded = true;
   render();
@@ -429,6 +439,8 @@ function render() {
   else if (currentView.name === "cook") renderCook(app);
   else if (currentView.name === "add") renderAddForm(app);
   else if (currentView.name === "assign-labels") renderAssignLabels(app);
+  else if (currentView.name === "plan") renderMealPlan(app);
+  else if (currentView.name === "shopping") renderShoppingList(app);
 
   // Always clear any existing modal nodes before deciding whether to draw
   // one fresh. This guarantees DOM state can never drift from app state,
@@ -510,6 +522,7 @@ function renderList(appEl) {
       `).join("")}
     </div>
     <div class="content">
+      <button class="plan-entry" id="mealPlanBtn"><span>Meal plan and shopping list</span><span class="title-row-chev">›</span></button>
   `;
 
   const inTab = recipesForTab(activeTab);
@@ -586,6 +599,7 @@ function renderList(appEl) {
     });
   }
   document.getElementById("fabAdd").addEventListener("click", openAddMenu);
+  document.getElementById("mealPlanBtn").addEventListener("click", openMealPlan);
   document.getElementById("settingsBtn").addEventListener("click", () => {
     showSettingsModal = true;
     render();
@@ -634,8 +648,9 @@ function openAddMenu() {
   document.getElementById("addMenuCancel").addEventListener("click", () => overlay.remove());
 }
 
-function openDetail(id) {
-  currentView = { name: "detail", id, servings: recipes.find((r) => r.id === id).baseServings, checked: {} };
+function openDetail(id, fromPlan, servings) {
+  const r = recipes.find((x) => x.id === id);
+  currentView = { name: "detail", id, servings: servings || r.baseServings, checked: {}, fromPlan: !!fromPlan };
   render();
 }
 
@@ -711,7 +726,7 @@ function renderDetail(appEl) {
 
   let html = `
     <div class="topbar">
-      <button class="back-btn" id="backBtn">‹ Cookbook</button>
+      <button class="back-btn" id="backBtn">${currentView.fromPlan ? "‹ Meal plan" : "‹ Cookbook"}</button>
     </div>
     <div class="content">
       <div class="hero-block">
@@ -781,7 +796,10 @@ function renderDetail(appEl) {
     currentView = { name: "list" };
     persistRecipes();
   });
-  document.getElementById("backBtn").addEventListener("click", () => { currentView = { name: "list" }; render(); });
+  document.getElementById("backBtn").addEventListener("click", () => {
+    if (currentView.fromPlan) { openMealPlan(); return; }
+    currentView = { name: "list" }; render();
+  });
   document.getElementById("servUp").addEventListener("click", () => { currentView.servings = Math.min(99, currentView.servings + 1); render(); });
   document.getElementById("servDown").addEventListener("click", () => { currentView.servings = Math.max(1, currentView.servings - 1); render(); });
   appEl.querySelectorAll(".ingredient-row").forEach((row) => {
@@ -792,7 +810,7 @@ function renderDetail(appEl) {
   });
   document.getElementById("startCookBtn").addEventListener("click", () => {
     currentView = {
-      name: "cook", id: recipe.id, servings: currentView.servings, stepIndex: 0,
+      name: "cook", id: recipe.id, servings: currentView.servings, stepIndex: 0, fromPlan: currentView.fromPlan,
       timerRemaining: recipe.steps[0].timerSeconds || 0, timerRunning: false
     };
     render();
@@ -1011,7 +1029,7 @@ function renderCook(appEl) {
   document.getElementById("closeCook").addEventListener("click", () => {
     clearActiveInterval();
     stopSpeaking();
-    currentView = { name: "detail", id: recipe.id, servings: currentView.servings, checked: {} };
+    currentView = { name: "detail", id: recipe.id, servings: currentView.servings, checked: {}, fromPlan: currentView.fromPlan };
     render();
   });
   document.getElementById("prevStep").addEventListener("click", () => {
@@ -1021,7 +1039,7 @@ function renderCook(appEl) {
     if (idx === total - 1) {
       clearActiveInterval();
       stopSpeaking();
-      currentView = { name: "detail", id: recipe.id, servings: currentView.servings, checked: {} };
+      currentView = { name: "detail", id: recipe.id, servings: currentView.servings, checked: {}, fromPlan: currentView.fromPlan };
       render();
       return;
     }
@@ -1351,14 +1369,14 @@ function renderImportModal() {
   overlay.id = "importOverlay";
   overlay.innerHTML = `
     <div class="modal-sheet">
-      <h2 class="display">Import a recipe</h2>
-      <p class="helper">Ask Claude for a recipe and say "give me the JSON for my cookbook app." Paste what it gives you below. One recipe or a list of several both work.</p>
+      <h2 class="display">Import from Claude</h2>
+      <p class="helper">Paste the JSON Claude gave you below. One recipe, a list of several, or a weekly meal plan all work.</p>
       <textarea class="json-input" id="importTextarea" placeholder='{"title": "...", "ingredients": [...], "steps": [...]}'>${escapeHtml(importText)}</textarea>
       <p class="helper" style="margin-top:10px;">Labels come from the recipe itself. If any are missing, the recipe shows under "Needs labels" so you can set them.</p>
       ${importError ? `<div class="modal-error">${escapeHtml(importError)}</div>` : ""}
       <div class="modal-actions">
         <button class="modal-cancel" id="importCancel">Cancel</button>
-        <button class="modal-confirm" id="importConfirm">Add Recipe</button>
+        <button class="modal-confirm" id="importConfirm">Import</button>
       </div>
     </div>
   `;
@@ -1423,6 +1441,27 @@ async function handleImportConfirm() {
   } catch (e) {
     importError = "That doesn't look like valid JSON. Make sure you copied the whole thing, including the brackets at each end.";
     render();
+    return;
+  }
+  // A meal plan is an object with a "days" list. It goes to the meal
+  // plans, not the recipes. A plan with the same name replaces the old one.
+  if (parsed && !Array.isArray(parsed) && Array.isArray(parsed.days)) {
+    try {
+      const plan = normalizeImportedPlan(parsed);
+      const at = mealPlans.findIndex((p) => planNameKey(p.name) === planNameKey(plan.name));
+      if (at >= 0) { plan.id = mealPlans[at].id; mealPlans[at] = plan; }
+      else mealPlans.push(plan);
+      setActivePlanId(plan.id);
+      showImportModal = false;
+      importText = "";
+      importError = "";
+      currentView = { name: "plan" };
+      await persistMealPlans();
+      window.scrollTo(0, 0);
+    } catch (e) {
+      importError = e.message || "Couldn't read that meal plan.";
+      render();
+    }
     return;
   }
   // A list of recipes is imported all together or not at all: if any one
@@ -1586,6 +1625,487 @@ async function copyAllRecipes() {
     if (status) status.textContent = `Couldn't copy automatically. ${count} are in the box below: select all of it and copy.`;
   }
 }
+
+// ---------- Meal plans ----------
+// A meal plan is one repeatable week. It is saved in the same synced
+// document as the recipes (field "mealPlans"), so every device on the same
+// sync code sees it. Shape, as Claude writes it for import:
+//   { "name": "Phase 1 week", "notes": "...",
+//     "days": [ { "day": "Monday",
+//                 "prep": ["Move the chicken to the fridge"],
+//                 "breakfast": [ { "recipe": "Title", "servings": 2 } ],
+//                 "lunch": [ { "recipe": "Title", "leftover": true } ],
+//                 "dinner": [ ... ], "snack": [ ... ], "dessert": [ ... ] } ] }
+// An item is a recipe (by title) or a plain line: { "text": "Celery sticks" }.
+// "servings" is how much gets cooked; "leftover": true means it was cooked
+// earlier, so the shopping list leaves it out.
+const MEALS = ["breakfast", "lunch", "dinner", "snack", "dessert"];
+const MEAL_NAMES = { breakfast: "Breakfast", lunch: "Lunch", dinner: "Dinner", snack: "Snack", dessert: "Dessert" };
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const ACTIVE_PLAN_KEY = "cookbook_active_plan";
+const SHOP_TICKS_KEY = "cookbook_shop_ticks";
+
+function planNameKey(n) { return String(n || "").trim().toLowerCase(); }
+
+function getActivePlan() {
+  if (mealPlans.length === 0) return null;
+  let id = null;
+  try { id = localStorage.getItem(ACTIVE_PLAN_KEY); } catch (e) {}
+  return mealPlans.find((p) => p.id === id) || mealPlans[0];
+}
+function setActivePlanId(id) {
+  try { localStorage.setItem(ACTIVE_PLAN_KEY, id); } catch (e) {}
+}
+
+async function persistMealPlans() {
+  try { localStorage.setItem(LOCAL_PLANS_KEY, JSON.stringify(mealPlans)); } catch (e) {}
+  if (!db || !syncCode) { render(); return; }
+  try {
+    const ref = await cookbookDocRef();
+    await setDoc(ref, { mealPlans }, { merge: true });
+    syncState = "synced";
+  } catch (e) {
+    console.error("Meal plan save failed", e);
+    syncState = "offline";
+  }
+  render();
+}
+
+function normalizePlanItem(item, where) {
+  if (typeof item === "string") return { text: item };
+  if (!item || typeof item !== "object") throw new Error(where + ": an item is empty.");
+  if (item.recipe) {
+    const out = { recipe: String(item.recipe).trim() };
+    const sv = parseFloat(item.servings);
+    if (!isNaN(sv) && sv > 0) out.servings = sv;
+    if (item.leftover) out.leftover = true;
+    if (item.note) out.note = String(item.note);
+    return out;
+  }
+  if (item.text) return { text: String(item.text) };
+  throw new Error(where + ": each item needs a \"recipe\" title or a \"text\" line.");
+}
+
+function normalizeImportedPlan(obj) {
+  if (!Array.isArray(obj.days) || obj.days.length === 0) throw new Error("The meal plan has no days.");
+  const days = obj.days.map((d, i) => {
+    if (!d || !d.day) throw new Error(`Day ${i + 1} has no "day" name.`);
+    const out = { day: String(d.day) };
+    MEALS.forEach((m) => {
+      if (d[m] === undefined || d[m] === null) return;
+      const list = Array.isArray(d[m]) ? d[m] : [d[m]];
+      out[m] = list.map((it) => normalizePlanItem(it, `${out.day} ${MEAL_NAMES[m]}`));
+    });
+    if (d.prep) out.prep = (Array.isArray(d.prep) ? d.prep : [d.prep]).map(String);
+    return out;
+  });
+  return {
+    id: uid(),
+    name: String(obj.name || "Meal plan"),
+    notes: obj.notes ? String(obj.notes) : "",
+    days
+  };
+}
+
+// Finds the recipe an item names. Exact title first (any capitals), then
+// the same title without a "(South Beach Phase N)" ending.
+function findPlanRecipe(title) {
+  const key = planNameKey(title);
+  let r = recipes.find((x) => planNameKey(x.title) === key);
+  if (r) return r;
+  const bare = (t) => planNameKey(t).replace(/\s*\(south beach phase [123]\)\s*$/, "");
+  return recipes.find((x) => bare(x.title) === bare(title)) || null;
+}
+
+function openMealPlan() {
+  currentView = { name: "plan" };
+  render();
+  const today = document.querySelector(".plan-day.today");
+  if (today) today.scrollIntoView({ block: "start" });
+  else window.scrollTo(0, 0);
+}
+
+function planItemHtml(item) {
+  if (item.text) return `<span class="plan-text">${escapeHtml(item.text)}</span>`;
+  const r = findPlanRecipe(item.recipe);
+  const label = item.leftover ? `Leftover ${item.recipe}` : item.recipe;
+  const note = item.note ? ` <span class="plan-note">(${escapeHtml(item.note)})</span>` : "";
+  if (!r) {
+    return `<span class="plan-text">${escapeHtml(label)}</span> <span class="plan-missing">not in cookbook</span>${note}`;
+  }
+  const sv = item.servings || r.baseServings;
+  return `<button class="plan-link" data-id="${r.id}" data-servings="${sv}">${escapeHtml(label)}</button>${note}`;
+}
+
+function renderMealPlan(appEl) {
+  const plan = getActivePlan();
+  const todayName = WEEKDAYS[new Date().getDay()].toLowerCase();
+  let html = `
+    <div class="topbar">
+      <button class="back-btn" id="backBtn">‹ Cookbook</button>
+    </div>
+    <div class="content">
+  `;
+  if (!plan) {
+    html += `
+      <div class="empty-state">
+        <div class="display">No meal plan yet</div>
+        <div>Ask Claude for a weekly meal plan for your cookbook app, then import it here.</div>
+      </div>
+      <button class="save-btn" id="planImportBtn">Import a plan</button>
+    </div>`;
+    appEl.innerHTML = html;
+    document.getElementById("backBtn").addEventListener("click", () => { currentView = { name: "list" }; render(); });
+    document.getElementById("planImportBtn").addEventListener("click", () => { showImportModal = true; render(); });
+    return;
+  }
+
+  html += `<div class="hero-block"><div class="title display">${escapeHtml(plan.name)}</div>`;
+  if (plan.notes) html += `<p class="desc">${escapeHtml(plan.notes)}</p>`;
+  html += `</div>`;
+  if (mealPlans.length > 1) {
+    html += `<div class="plan-picker">
+      <select id="planPicker">
+        ${mealPlans.map((p) => `<option value="${p.id}" ${p.id === plan.id ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
+      </select></div>`;
+  }
+  html += `<button class="save-btn plan-shop-btn" id="shopListBtn">Shopping list</button>`;
+
+  plan.days.forEach((d) => {
+    const isToday = planNameKey(d.day) === todayName;
+    html += `<div class="plan-day ${isToday ? "today" : ""}">
+      <div class="plan-day-name">${escapeHtml(d.day)}${isToday ? ` <span class="plan-today-tag">Today</span>` : ""}</div>`;
+    MEALS.forEach((m) => {
+      if (!d[m] || d[m].length === 0) return;
+      html += `<div class="plan-meal-row"><span class="plan-meal-label">${MEAL_NAMES[m]}</span>
+        <span class="plan-meal-items">${d[m].map(planItemHtml).join("<br>")}</span></div>`;
+    });
+    if (d.prep && d.prep.length) {
+      html += `<div class="plan-prep"><span class="plan-meal-label">Prep</span><span class="plan-meal-items">${d.prep.map(escapeHtml).join("<br>")}</span></div>`;
+    }
+    html += `</div>`;
+  });
+
+  html += `
+      <div class="section-label">This plan</div>
+      <div class="settings-row"><span class="label">Import a new or changed plan</span><button class="small-btn" id="planImportBtn">Import</button></div>
+      <div class="settings-row"><span class="label">Copy this plan for Claude</span><button class="small-btn" id="planCopyBtn">Copy</button></div>
+      <p class="hint" id="planCopyStatus"></p>
+      <textarea class="json-input hidden" id="planCopyFallback" readonly></textarea>
+      <div class="settings-row" style="border-bottom:none;"><span class="label">Delete this plan</span><button class="small-btn" id="planDeleteBtn">Delete</button></div>
+    </div>`;
+  appEl.innerHTML = html;
+
+  document.getElementById("backBtn").addEventListener("click", () => { currentView = { name: "list" }; render(); window.scrollTo(0, 0); });
+  appEl.querySelectorAll(".plan-link").forEach((b) => {
+    b.addEventListener("click", () => {
+      openDetail(b.dataset.id, true, parseFloat(b.dataset.servings));
+      window.scrollTo(0, 0);
+    });
+  });
+  const picker = document.getElementById("planPicker");
+  if (picker) picker.addEventListener("change", (e) => { setActivePlanId(e.target.value); render(); });
+  document.getElementById("shopListBtn").addEventListener("click", () => {
+    currentView = { name: "shopping", planId: plan.id, days: plan.days.map((d) => d.day) };
+    render();
+    window.scrollTo(0, 0);
+  });
+  document.getElementById("planImportBtn").addEventListener("click", () => { showImportModal = true; render(); });
+  document.getElementById("planCopyBtn").addEventListener("click", async () => {
+    const copy = { name: plan.name, notes: plan.notes || undefined, days: plan.days };
+    const text = JSON.stringify(copy, null, 1);
+    const status = document.getElementById("planCopyStatus");
+    try {
+      await navigator.clipboard.writeText(text);
+      status.textContent = "Copied. Paste it into your chat with Claude.";
+    } catch (e) {
+      const fb = document.getElementById("planCopyFallback");
+      fb.value = text; fb.classList.remove("hidden"); fb.focus(); fb.select();
+      status.textContent = "Couldn't copy automatically. Select all of the text below and copy it.";
+    }
+  });
+  document.getElementById("planDeleteBtn").addEventListener("click", () => {
+    if (!confirm(`Delete the meal plan "${plan.name}"? Your recipes stay.`)) return;
+    mealPlans = mealPlans.filter((p) => p.id !== plan.id);
+    persistMealPlans();
+  });
+}
+
+// ---------- Shopping list ----------
+// Ingredients of every recipe cooked on the chosen days, scaled to the
+// servings in the plan and added up. Leftover items are not counted.
+const PANTRY_NAMES = [
+  "salt", "pepper", "black pepper", "ground black pepper", "freshly ground black pepper",
+  "kosher salt", "sea salt", "salt and pepper", "salt and black pepper",
+  "olive oil", "extra-virgin olive oil", "extra virgin olive oil", "canola oil", "vegetable oil",
+  "cooking spray", "nonstick cooking spray", "olive oil cooking spray", "water",
+  "garlic powder", "onion powder", "ground cumin", "cumin", "dried oregano", "oregano",
+  "paprika", "smoked paprika", "chili powder", "red pepper flakes", "crushed red pepper flakes",
+  "crushed red pepper", "pul biber", "cinnamon", "ground cinnamon", "dried thyme", "thyme",
+  "dried basil", "dried cilantro", "ground coriander", "coriander", "cayenne pepper", "cayenne",
+  "dried mint", "dried parsley", "dried rosemary", "dried dill", "ground ginger", "turmeric",
+  "worcestershire sauce", "dijon mustard", "vinegar", "white vinegar", "red wine vinegar",
+  "white wine vinegar", "rice vinegar", "apple cider vinegar", "low-sodium soy sauce", "soy sauce",
+  "baking powder", "baking soda", "vanilla extract", "pure vanilla extract", "almond extract"
+];
+
+const UNIT_ALIASES = {
+  tsp: "tsp", teaspoon: "tsp", teaspoons: "tsp", t: "tsp",
+  tbsp: "tbsp", tablespoon: "tbsp", tablespoons: "tbsp", tbs: "tbsp", tbl: "tbsp",
+  cup: "cup", cups: "cup", c: "cup",
+  oz: "oz", ounce: "oz", ounces: "oz",
+  lb: "lb", lbs: "lb", pound: "lb", pounds: "lb"
+};
+const TSP_PER = { tsp: 1, tbsp: 3, cup: 48 };
+const OZ_PER = { oz: 1, lb: 16 };
+
+function shopNameKey(name) {
+  let n = String(name || "").toLowerCase();
+  n = n.replace(/\([^)]*\)/g, " ");     // drop "(1 can)", "(or ...)"
+  n = n.split(",")[0];                  // drop ", minced", ", divided"
+  n = n.replace(/\s+/g, " ").trim();
+  n = n.replace(/^(small|medium|large|fresh)\s+/, "");
+  // "plum tomatoes" and "plum tomato" are the same thing on a list.
+  const words = n.split(" ");
+  let last = words[words.length - 1] || "";
+  if (/(us|ss|is)$/.test(last)) { /* asparagus, hummus: keep */ }
+  else if (/oes$/.test(last)) last = last.slice(0, -2);
+  else if (/ies$/.test(last)) last = last.slice(0, -3) + "y";
+  else if (/s$/.test(last)) last = last.slice(0, -1);
+  words[words.length - 1] = last;
+  return words.join(" ");
+}
+function shopDisplayName(name) {
+  let n = String(name || "").replace(/\([^)]*\)/g, " ").split(",")[0];
+  return n.replace(/\s+/g, " ").trim();
+}
+
+function roundNice(n) { return Math.round(n * 100) / 100; }
+
+function fmtVolume(tsp) {
+  if (tsp >= 12) return fmtAmount(roundToFraction(tsp / 48)) + " cup";
+  if (tsp >= 3) return fmtAmount(roundToFraction(tsp / 3)) + " tbsp";
+  return fmtAmount(roundToFraction(tsp)) + " tsp";
+}
+function fmtWeight(oz) {
+  if (oz >= 16) return fmtAmount(roundNice(oz / 16)) + " lb";
+  return fmtAmount(roundNice(oz)) + " oz";
+}
+// Rounds up to the nearest quarter, or third when that is closer, so
+// shopping amounts read like 1 ¼ cup rather than 1.2083 cup.
+function roundToFraction(x) {
+  const q = Math.ceil(x * 4 - 1e-9) / 4;
+  const t = Math.ceil(x * 3 - 1e-9) / 3;
+  const best = Math.abs(t - x) < Math.abs(q - x) ? t : q;
+  return roundNice(best);
+}
+
+function buildShoppingList(plan, dayNames) {
+  const wanted = new Set(dayNames.map(planNameKey));
+  const lines = {};      // key -> { name, vol, wt, counts:{unit:amt}, texts:[], from:Set }
+  const cooked = [];     // { title, servings }
+  const missing = [];
+  plan.days.forEach((d) => {
+    if (!wanted.has(planNameKey(d.day))) return;
+    MEALS.forEach((m) => {
+      (d[m] || []).forEach((item) => {
+        if (!item.recipe || item.leftover) return;
+        const r = findPlanRecipe(item.recipe);
+        if (!r) { missing.push(item.recipe); return; }
+        const base = parseFloat(r.baseServings) || 1;
+        const sv = item.servings || base;
+        const factor = sv / base;
+        cooked.push({ title: r.title, servings: sv, day: d.day });
+        (r.ingredients || []).forEach((ing) => {
+          const key = shopNameKey(ing.name);
+          if (!key) return;
+          if (!lines[key]) lines[key] = { name: shopDisplayName(ing.name), vol: 0, wt: 0, counts: {}, texts: [], from: new Set() };
+          const line = lines[key];
+          line.from.add(r.title);
+          const unitRaw = String(ing.unit || "").trim().toLowerCase().replace(/\.$/, "");
+          const unit = UNIT_ALIASES[unitRaw] || unitRaw;
+          const num = parseFloat(ing.amount);
+          if (isNaN(num)) {
+            const t = [ing.amount, ing.unit].filter(Boolean).join(" ").trim();
+            if (t && !line.texts.includes(t)) line.texts.push(t);
+            return;
+          }
+          const amt = num * factor;
+          if (TSP_PER[unit]) line.vol += amt * TSP_PER[unit];
+          else if (OZ_PER[unit]) line.wt += amt * OZ_PER[unit];
+          else line.counts[unit] = (line.counts[unit] || 0) + amt;
+        });
+      });
+    });
+  });
+  const items = Object.keys(lines).map((key) => {
+    const l = lines[key];
+    const parts = [];
+    Object.keys(l.counts).forEach((u) => {
+      const n = l.counts[u];
+      const shown = u === "" ? Math.ceil(n - 1e-9) : roundToFraction(n);
+      parts.push(fmtAmount(shown) + (u ? " " + u : ""));
+    });
+    // "1 whole + 2 tbsp green bell pepper" reads better than "1 + 2 tbsp".
+    const mixed = Object.keys(l.counts).length + (l.wt > 0 ? 1 : 0) + (l.vol > 0 ? 1 : 0) > 1;
+    if (mixed && l.counts[""] !== undefined) parts[Object.keys(l.counts).indexOf("")] += " whole";
+    if (l.wt > 0) parts.push(fmtWeight(l.wt));
+    if (l.vol > 0) parts.push(fmtVolume(l.vol));
+    l.texts.forEach((t) => parts.push(t));
+    return {
+      key,
+      name: l.name,
+      amount: parts.join(" + "),
+      pantry: PANTRY_NAMES.includes(key),
+      from: Array.from(l.from)
+    };
+  }).sort((a, b) => a.name.localeCompare(b.name));
+  return { items, cooked, missing };
+}
+
+function getShopTicks(planId) {
+  try { return (JSON.parse(localStorage.getItem(SHOP_TICKS_KEY)) || {})[planId] || {}; } catch (e) { return {}; }
+}
+function setShopTicks(planId, ticks) {
+  try {
+    const all = JSON.parse(localStorage.getItem(SHOP_TICKS_KEY)) || {};
+    all[planId] = ticks;
+    localStorage.setItem(SHOP_TICKS_KEY, JSON.stringify(all));
+  } catch (e) {}
+}
+
+function shopRowHtml(it, ticked) {
+  return `
+    <div class="ingredient-row shop-row ${ticked ? "checked" : ""}" data-key="${escapeHtml(it.key)}">
+      <div class="checkbox ${ticked ? "checked" : ""}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3"><path d="M4 12l5 5L20 7"/></svg>
+      </div>
+      <div class="ingredient-text">
+        ${it.amount ? `<span class="ingredient-amt">${escapeHtml(it.amount)}</span> ` : ""}${escapeHtml(it.name)}
+        <div class="shop-from">${escapeHtml(it.from.map((t) => t.replace(/\s*\(South Beach Phase [123]\)\s*$/i, "")).join(", "))}</div>
+      </div>
+    </div>`;
+}
+
+function shoppingListText(list, ticks) {
+  return list.items
+    .filter((it) => !ticks[it.key])
+    .map((it) => (it.amount ? it.amount + " " : "") + it.name)
+    .join("\n");
+}
+
+function renderShoppingList(appEl) {
+  const plan = mealPlans.find((p) => p.id === currentView.planId);
+  if (!plan) { currentView = { name: "plan" }; return render(); }
+  const chosen = currentView.days;
+  const list = buildShoppingList(plan, chosen);
+  const ticks = getShopTicks(plan.id);
+  const toBuy = list.items.filter((it) => !it.pantry);
+  const pantry = list.items.filter((it) => it.pantry);
+
+  let html = `
+    <div class="topbar">
+      <button class="back-btn" id="backBtn">‹ Meal plan</button>
+    </div>
+    <div class="content">
+      <div class="hero-block">
+        <div class="title display">Shopping list</div>
+        <p class="desc">${escapeHtml(plan.name)}. Tick what you already have. Copy puts everything left unticked on the clipboard, one item per line, ready to paste into Reminders.</p>
+      </div>
+      <div class="section-label">Days to shop for</div>
+      <div class="day-chips">
+        ${plan.days.map((d) => `<button class="day-chip ${chosen.includes(d.day) ? "on" : ""}" data-day="${escapeHtml(d.day)}">${escapeHtml(d.day.slice(0, 3))}</button>`).join("")}
+      </div>
+      <div class="shop-actions">
+        <button class="small-btn" id="shopCopyBtn">Copy list</button>
+        <button class="small-btn" id="shopClearBtn">Clear ticks</button>
+      </div>
+      <p class="hint" id="shopCopyStatus"></p>
+      <textarea class="json-input hidden" id="shopCopyFallback" readonly></textarea>
+  `;
+  if (list.missing.length) {
+    html += `<p class="hint plan-missing-hint">Not in the cookbook, so not on this list: ${escapeHtml(Array.from(new Set(list.missing)).join(", "))}</p>`;
+  }
+  if (list.items.length === 0) {
+    html += `<div class="empty-state"><div>Nothing to buy for the days chosen.</div></div>`;
+  }
+  if (toBuy.length) {
+    html += `<div class="section-label">To buy</div>` + toBuy.map((it) => shopRowHtml(it, !!ticks[it.key])).join("");
+  }
+  if (pantry.length) {
+    html += `<div class="section-label">Check the pantry</div>` + pantry.map((it) => shopRowHtml(it, !!ticks[it.key])).join("");
+  }
+  if (list.cooked.length) {
+    html += `<div class="section-label">Cooked on these days</div>
+      <p class="hint">${list.cooked.map((c) => `${escapeHtml(c.day.slice(0, 3))}: ${escapeHtml(c.title.replace(/\s*\(South Beach Phase [123]\)\s*$/i, ""))} (${fmtAmount(c.servings)} servings)`).join("<br>")}</p>`;
+  }
+  html += `</div>`;
+  appEl.innerHTML = html;
+
+  document.getElementById("backBtn").addEventListener("click", () => { openMealPlan(); });
+  appEl.querySelectorAll(".day-chip").forEach((b) => {
+    b.addEventListener("click", () => {
+      const day = b.dataset.day;
+      const on = currentView.days.includes(day);
+      currentView.days = on ? currentView.days.filter((x) => x !== day) : plan.days.map((d) => d.day).filter((x) => x === day || currentView.days.includes(x));
+      const y = window.scrollY; render(); window.scrollTo(0, y);
+    });
+  });
+  appEl.querySelectorAll(".shop-row").forEach((row) => {
+    row.addEventListener("click", () => {
+      const t = getShopTicks(plan.id);
+      t[row.dataset.key] = !t[row.dataset.key];
+      setShopTicks(plan.id, t);
+      const y = window.scrollY; render(); window.scrollTo(0, y);
+    });
+  });
+  document.getElementById("shopClearBtn").addEventListener("click", () => {
+    setShopTicks(plan.id, {});
+    const y = window.scrollY; render(); window.scrollTo(0, y);
+  });
+  document.getElementById("shopCopyBtn").addEventListener("click", async () => {
+    const text = shoppingListText(list, getShopTicks(plan.id));
+    const status = document.getElementById("shopCopyStatus");
+    const count = text ? text.split("\n").length : 0;
+    try {
+      await navigator.clipboard.writeText(text);
+      status.textContent = `Copied ${count} item${count !== 1 ? "s" : ""}.`;
+    } catch (e) {
+      const fb = document.getElementById("shopCopyFallback");
+      fb.value = text; fb.classList.remove("hidden"); fb.focus(); fb.select();
+      status.textContent = "Couldn't copy automatically. Select all of the text below and copy it.";
+    }
+  });
+}
+
+// Styles for the meal plan screens, added here so only app.js changes.
+(function addMealPlanStyles() {
+  const css = `
+    .plan-day { background: #fff; border-radius: 14px; padding: 12px 14px; margin: 12px 0; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
+    .plan-day.today { border: 2px solid var(--tomato); }
+    .plan-day-name { font-family: Fraunces, serif; font-weight: 600; font-size: 1.15rem; margin-bottom: 6px; }
+    .plan-today-tag { font-family: Inter, sans-serif; font-size: 0.7rem; font-weight: 600; background: var(--tomato); color: #fff; border-radius: 10px; padding: 2px 8px; vertical-align: middle; }
+    .plan-meal-row, .plan-prep { display: flex; gap: 10px; padding: 5px 0; border-top: 1px solid rgba(0,0,0,0.06); font-size: 0.95rem; }
+    .plan-meal-label { flex: 0 0 74px; color: var(--ink-soft); font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; padding-top: 2px; }
+    .plan-meal-items { flex: 1; line-height: 1.5; }
+    .plan-prep .plan-meal-items { color: var(--ink-soft); font-style: italic; }
+    .plan-link { background: none; border: none; padding: 0; font: inherit; color: var(--tomato-deep); text-align: left; text-decoration: underline; text-decoration-color: rgba(165,58,36,0.3); cursor: pointer; }
+    .plan-missing { font-size: 0.75rem; color: var(--ink-soft); border: 1px solid rgba(0,0,0,0.2); border-radius: 8px; padding: 0 6px; }
+    .plan-note { color: var(--ink-soft); font-size: 0.85rem; }
+    .plan-picker select { width: 100%; padding: 10px; border-radius: 10px; font: inherit; margin-bottom: 8px; }
+    .plan-shop-btn { margin: 4px 0 8px; }
+    .day-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .day-chip { border: 1px solid var(--ink-soft); background: transparent; color: var(--ink-soft); border-radius: 16px; padding: 6px 12px; font: inherit; font-size: 0.85rem; }
+    .day-chip.on { background: var(--tomato); border-color: var(--tomato); color: #fff; }
+    .shop-actions { display: flex; gap: 8px; }
+    .shop-from { font-size: 0.75rem; color: var(--ink-soft); margin-top: 2px; }
+    .plan-entry { display: flex; justify-content: space-between; align-items: center; width: 100%; margin: 4px 0 10px; padding: 12px 14px; border: none; border-radius: 12px; background: var(--tomato); color: #fff; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+    .plan-entry .title-row-chev { color: #fff; }
+  `;
+  const el = document.createElement("style");
+  el.textContent = css;
+  document.head.appendChild(el);
+})();
 
 // ---------- Boot ----------
 startFirebase();
