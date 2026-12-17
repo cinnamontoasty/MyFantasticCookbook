@@ -65,7 +65,7 @@ const TYPES = ["Breakfast", "Complete meal", "Side", "Snack", "Dessert"];
 const TYPE_HEADINGS = {
   "Breakfast": "Breakfasts",
   "Complete meal": "Complete meals",
-  "Side": "Sides",
+  "Side": "Sides & salads",
   "Snack": "Snacks",
   "Dessert": "Desserts"
 };
